@@ -77,6 +77,7 @@ tr.off td{color:var(--mute)}
   <button id="btnAdd">＋ 新增一列</button>
   <span class="sp"></span>
   <button id="btnExportAll" class="primary">匯出全部老師 Excel</button>
+  <button id="btnToBackoffice">匯入櫃台後台</button>
   <button id="btnLogout">登出</button>
 </header>
 <nav id="tabs"></nav>
@@ -123,6 +124,12 @@ tr.off td{color:var(--mute)}
 <script>
 // ====== 只需要改這一行：貼上 Apps Script 部署後的網址（結尾是 /exec）======
 const API_URL = 'https://script.google.com/macros/s/AKfycbwoagDpwbqSsfiJ8OC7OZRF5cRR578BTT0LHFuuaCQfagkP5xIXjO9Qb5h9-kxVTuPm9w/exec';
+
+// ====== 櫃台後台：把每位老師的薪資匯成「師資費用」支出 ======
+const BACKOFFICE_URL = '在這裡貼上櫃台系統 Apps Script 網址（結尾是 /exec）';
+const BACKOFFICE_KEY = '在這裡貼上櫃台系統「系統設定」裡的 薪資匯入KEY';
+// 課程名稱有這些字就算台中，其他算高雄
+const TAICHUNG_KEYWORDS = ['台中'];
 
 // 不需要密碼就維持 false；之後想加密碼改成 true（後端也要執行「設定 API 密碼」）
 const REQUIRE_PASSWORD = false;
@@ -428,6 +435,38 @@ function exportAll(){
   return exportSlips(S.groups, p.y+'年'+p.m+'月_JS_Dance_薪資明細表.xlsx');
 }
 
+// ---- 匯入櫃台後台（師資費用）----
+function siteOfRow(r){ return TAICHUNG_KEYWORDS.some(function(k){ return String(r.course).indexOf(k)>-1; })?'台中':'高雄'; }
+function payrollItems(){
+  const m={};
+  S.computed.forEach(function(r){
+    if(!r.payee||typeof r.total!=='number'||r.total<=0) return;
+    const site=siteOfRow(r), k=site+'|'+r.payee;
+    (m[k]=m[k]||{site:site,name:r.payee,total:0,count:0});
+    m[k].total+=r.total; m[k].count++;
+  });
+  return Object.keys(m).map(function(k){return m[k];}).sort(function(a,b){ return a.site===b.site?a.name.localeCompare(b.name,'zh-Hant'):(a.site<b.site?-1:1); });
+}
+async function toBackoffice(){
+  if(/在這裡貼上/.test(BACKOFFICE_URL+BACKOFFICE_KEY)){ toast('請先在程式最上面填好 BACKOFFICE_URL 和 BACKOFFICE_KEY'); return; }
+  const items=payrollItems();
+  if(!items.length){ toast('這個月沒有可匯入的薪資'); return; }
+  const bad=S.computed.filter(function(r){return r.issues.length;}).length;
+  const per={}; items.forEach(function(x){ per[x.site]=(per[x.site]||0)+x.total; });
+  const msg=S.month+' 師資費用要匯入櫃台後台：\n\n'+items.map(function(x){return x.site+'｜'+x.name+'　NT$'+x.total.toLocaleString('en-US')+'（'+x.count+' 堂）';}).join('\n')+
+    '\n\n合計：'+Object.keys(per).map(function(k){return k+' NT$'+per[k].toLocaleString('en-US');}).join('、')+
+    (bad?'\n\n⚠ 還有 '+bad+' 堂課資料檢查沒過，金額可能不準。':'')+'\n\n同一個月重複匯入會自動取代上一次的，不會重複記帳。要匯入嗎？';
+  if(!confirm(msg)) return;
+  const btn=$('btnToBackoffice'); btn.disabled=true; btn.textContent='匯入中…';
+  try{
+    const r=await fetch(BACKOFFICE_URL,{method:'POST',body:JSON.stringify({payroll:1,key:BACKOFFICE_KEY,month:S.month,items:items})});
+    const d=await r.json();
+    if(!d.ok) throw new Error(d.error);
+    toast('已匯入 '+d.data.count+' 位老師的師資費用'+(d.data.replaced?'（取代了上一次匯入的 '+d.data.replaced+' 筆）':''));
+  }catch(e){ toast('匯入失敗：'+e.message); }
+  finally{ btn.disabled=false; btn.textContent='匯入櫃台後台'; }
+}
+
 // ---- 編輯 / 新增 / 刪除 ----
 function openEdit(key){
   const r=key?S.computed.find(function(x){return x.key===key;}):null;
@@ -478,6 +517,7 @@ $('month').addEventListener('change',function(){ if(!this.value) return; S.month
 $('btnReload').addEventListener('click',load);
 $('btnAdd').addEventListener('click',function(){ openEdit(null); });
 $('btnExportAll').addEventListener('click',exportAll);
+$('btnToBackoffice').addEventListener('click',toBackoffice);
 $('btnLogout').addEventListener('click',function(){ S.token=''; lsSet('jsd_token',''); showLogin(''); });
 $('editForm').addEventListener('submit',saveEdit);
 $('btnCancel').addEventListener('click',closeEdit);
